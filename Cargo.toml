@@ -1,6 +1,6 @@
 [package]
 name = "firewall"
-version = "0.4.5"
+version = "0.5.0"
 edition = "2024"
 authors = ["Jerome David <programingjd@gmail.com>"]
 categories = ["web-programming::http-server"]
@@ -9,14 +9,14 @@ keywords = ["firewall", "cidr", "cloudflare"]
 license = "MIT"
 repository = "https://github.com/programingjd/firewall"
 include = [
-    "Cargo.toml", "src", "examples", "LICENSE", "README.md"
+    "/Cargo.toml", "/src", "/examples", "/LICENSE", "/README.md"
 ]
 
 [dependencies.rustls]
 optional = true
 version = "0.23"
 default-features = false
-features = ["ring"]
+features = ["std"]
 
 [dependencies.openssl]
 optional = true
@@ -26,15 +26,15 @@ features = []
 
 [dependencies.tokio]
 optional = true
-version = "1.54"
+version = "1.55"
 default-features = false
-features = ["net", "rt"]
+features = ["net", "rt", "io-util", "time"]
 
 [dependencies.tokio-rustls]
 optional = true
 version = "0.26"
 default-features = false
-features = ["ring"]
+features = []
 
 [dependencies.webpki-roots]
 optional = true
@@ -42,9 +42,9 @@ version = "1.0"
 default-features = false
 features = []
 
-[dependencies.read_until_slice]
+[dependencies.min_http11_parser]
 optional = true
-version = "0.1"
+version = "0.4.9"
 default-features = false
 features = []
 
@@ -72,13 +72,13 @@ builder = ["dep:cidr"]
 rustls = ["dep:rustls"]
 openssl = ["dep:openssl"]
 
-cloudflare = ["builder", "rustls", "dep:tokio", "dep:tokio-rustls", "dep:webpki-roots", "dep:read_until_slice"]
-fastly = ["builder", "rustls", "dep:tokio", "dep:tokio-rustls", "dep:webpki-roots", "dep:read_until_slice", "dep:serde", "dep:serde_json"]
-github_webhook = ["builder", "rustls", "dep:tokio", "dep:tokio-rustls", "dep:webpki-roots", "dep:read_until_slice", "dep:serde", "dep:serde_json"]
+cloudflare = ["builder", "rustls", "dep:tokio", "dep:tokio-rustls", "dep:webpki-roots", "dep:min_http11_parser"]
+fastly = ["builder", "rustls", "dep:tokio", "dep:tokio-rustls", "dep:webpki-roots", "dep:min_http11_parser", "dep:serde", "dep:serde_json"]
+github_webhook = ["builder", "rustls", "dep:tokio", "dep:tokio-rustls", "dep:webpki-roots", "dep:min_http11_parser", "dep:serde", "dep:serde_json"]
 all = ["cloudflare", "github_webhook", "fastly", "rustls", "openssl"]
 
 [dev-dependencies.tokio]
-version = "1.54"
+version = "1.55"
 default-features = false
 features = ["net", "io-util", "rt-multi-thread", "macros"]
 
@@ -93,12 +93,16 @@ default-features = false
 features = ["ring", "pem"]
 
 [[example]]
+name = "firewall_builder"
+required-features = ["builder"]
+
+[[example]]
 name = "tokio_rustls"
-required-features = ["rustls"]
+required-features = ["rustls", "builder"]
 
 [[example]]
 name = "openssl"
-required-features = ["openssl"]
+required-features = ["openssl", "builder"]
 
 [[example]]
 name = "cloudflare"

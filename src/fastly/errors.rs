@@ -1,25 +1,26 @@
-use crate::fastly::errors::Error::IpRangeFetchError;
 use std::fmt::{Display, Formatter};
 
 #[derive(Debug, PartialEq)]
 pub enum Error {
-    IpRangeFetchError,
+    IpRangeFetchError { reason: String },
 }
 
 impl Display for Error {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match *self {
-            IpRangeFetchError => {
-                write!(f, "failed to fetch github hook ip ranges")
+            Self::IpRangeFetchError { ref reason } => {
+                write!(f, "failed to fetch fastly ip ranges: {reason}")
             }
         }
     }
 }
 
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match *self {
-            IpRangeFetchError => None,
+impl std::error::Error for Error {}
+
+impl Error {
+    pub(crate) fn new_ip_range_fetch_error(reason: impl Into<String>) -> Self {
+        Self::IpRangeFetchError {
+            reason: reason.into(),
         }
     }
 }

@@ -8,15 +8,19 @@ use extern_openssl::ssl::Ssl;
 use extern_openssl::ssl::SslRef;
 use extern_openssl::ssl::{AlpnError, NameType, SslAcceptorBuilder};
 
-pub fn init<'a>(
+/// Sets the protocols supported by the server.
+///
+/// The returned index gives access to the protocols of the client, use it with the [`SslRef`] for the
+/// client hello.
+pub fn init(
     builder: &mut SslAcceptorBuilder,
     alpn_protocols: Vec<&'static [u8]>,
-) -> Result<Index<Ssl, &'a [u8]>, ErrorStack> {
+) -> Result<Index<Ssl, Box<[u8]>>, ErrorStack> {
     let index = Ssl::new_ex_index()?;
     let server_protos = alpn_protocols.clone();
     builder.set_alpn_protos(to_alpn_wire(alpn_protocols).as_slice())?;
     builder.set_alpn_select_callback(move |ssl, alpn| {
-        ssl.set_ex_data(index, alpn);
+        ssl.set_ex_data(index, alpn.into());
         from_alpn_wire(alpn)
             .into_iter()
             .find(|it| server_protos.contains(it))
@@ -43,7 +47,7 @@ fn from_alpn_wire(wire: &[u8]) -> Vec<&[u8]> {
     vec
 }
 
-impl<'a> ClientHello for (&'a SslRef, Index<Ssl, &'a [u8]>) {
+impl ClientHello for (&SslRef, Index<Ssl, Box<[u8]>>) {
     fn server_name(&self) -> Option<&str> {
         self.0.servername(NameType::HOST_NAME)
     }

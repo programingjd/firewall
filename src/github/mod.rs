@@ -1,16 +1,8 @@
 use crate::builder::Firewall;
 use crate::github::errors::Error;
+use crate::https::{fetch, parse_ip_ranges};
 use cidr::IpCidr;
-use read_until_slice::AsyncBufReadUntilSliceExt;
-use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, RootCertStore};
 use serde::Deserialize;
-use std::str::FromStr;
-use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufStream};
-use tokio::net::TcpStream;
-use tokio_rustls::TlsConnector;
-use webpki_roots::TLS_SERVER_ROOTS;
 
 pub mod errors;
 
@@ -23,51 +15,18 @@ impl Firewall {
     }
 }
 
+/// Fetches the current ip ranges of the GitHub webhooks.
+///
+/// This fails if it takes more than 10 seconds, or if no rustls `CryptoProvider` has been installed
+/// with `install_default()`. The tokio runtime needs its io and time drivers.
 pub async fn fetch_github_webhook_ip_ranges() -> Result<Vec<IpCidr>> {
-    let root_store = RootCertStore::from_iter(TLS_SERVER_ROOTS.iter().cloned());
-    let config = ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
-    let connector = TlsConnector::from(Arc::new(config));
-    let tcp_stream = TcpStream::connect("api.github.com:443")
+    let bodies = fetch("api.github.com", &["/meta"], "application/json")
         .await
-        .map_err(|_| Error::IpRangeFetchError)?;
-    let stream = connector
-        .connect(ServerName::try_from("api.github.com").unwrap(), tcp_stream)
-        .await
-        .map_err(|_| Error::IpRangeFetchError)?;
-    let mut stream = BufStream::new(stream);
-    stream
-        .write_all(
-            b"\
-        GET /meta HTTP/1.0\r\n\
-        Host: api.github.com\r\n\
-        Accept-Encoding: identity\r\n\
-        Accept: application/json\r\n\
-        Connection: close\r\n\
-        Cache-Control: no-cache\r\n\
-        User-Agent: firewall\r\n\
-        \r\n\
-    ",
-        )
-        .await
-        .map_err(|_| Error::IpRangeFetchError)?;
-    stream.flush().await.map_err(|_| Error::IpRangeFetchError)?;
-    let mut bytes = vec![];
-    stream
-        .read_until_slice(b"\r\n\r\n", &mut bytes)
-        .await
-        .map_err(|_| Error::IpRangeFetchError)?;
-    bytes.clear();
-    stream
-        .read_to_end(&mut bytes)
-        .await
-        .map_err(|_| Error::IpRangeFetchError)?;
-    let meta: Meta = serde_json::from_slice(&bytes).map_err(|_| Error::IpRangeFetchError)?;
-    meta.hooks
-        .into_iter()
-        .map(|line| IpCidr::from_str(line.as_str()).map_err(|_| Error::IpRangeFetchError))
-        .collect()
+        .map_err(Error::new_ip_range_fetch_error)?;
+    let meta: Meta = serde_json::from_slice(&bodies.concat())
+        .map_err(|err| Error::new_ip_range_fetch_error(err.to_string()))?;
+    parse_ip_ranges(meta.hooks.iter().map(|it| it.as_str()))
+        .map_err(Error::new_ip_range_fetch_error)
 }
 
 #[derive(Deserialize)]
@@ -80,9 +39,11 @@ mod tests {
     use super::*;
     use crate::{Accept, NoClientHello};
     use std::net::IpAddr;
+    use std::str::FromStr;
 
     #[test]
     fn github_webhook_firewall() {
+        crate::https::install_crypto_provider();
         let firewall = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

@@ -47,11 +47,10 @@ impl ResolvesServerCert for LocalhostResolver {
 }
 
 /// The only remote addresses allowed are 127.0.0.1 (localhost ipv4) and ::1 (localhost ipv6).
-/// The SNI server name is not required, but if it's there, only "localhost" is accepted.
+/// The SNI server name is required and should be "localhost".
 #[tokio::main]
 async fn main() -> tokio::io::Result<()> {
     let firewall = Firewall::default()
-        .allow_missing_sni()
         .allow_server_names(["localhost"].into_iter())
         .try_allow_ip("127.0.0.1")
         .unwrap()
@@ -61,7 +60,12 @@ async fn main() -> tokio::io::Result<()> {
 }
 
 async fn start_server(firewall: Firewall) -> tokio::io::Result<()> {
-    let config = ServerConfig::builder()
+    // Deprecated for its lack of post-quantum algorithms.
+    #[allow(deprecated)]
+    let provider = extern_rustls::crypto::ring::default_provider();
+    let config = ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .expect("failed to select the tls versions")
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(LocalhostResolver::default()));
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 443)).await?;

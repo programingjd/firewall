@@ -151,57 +151,38 @@ impl<T: TlsAccept> Firewall<T> {
         }
     }
 
-    pub fn allow_missing_sni(self) -> Self {
-        Firewall {
-            allow: self.allow,
-            deny: self.deny,
-            require_tls: self.require_tls,
-            tls_accept: self.tls_accept,
-            sni: Sni::AcceptIfMissing,
+    /// Accepts the clients that don't send a server name.
+    ///
+    /// This has no effect if there's a list of allowed server names: the name is then required.
+    pub fn allow_missing_sni(mut self) -> Self {
+        if !matches!(self.sni, Sni::AllowOnly(_)) {
+            self.sni = Sni::AcceptIfMissing;
         }
+        self
     }
-    pub fn require_sni(self) -> Self {
-        Firewall {
-            allow: self.allow,
-            deny: self.deny,
-            require_tls: self.require_tls,
-            tls_accept: self.tls_accept,
-            sni: Sni::DenyIfMissing,
+    /// Rejects the clients that don't send a server name. This is the default.
+    pub fn require_sni(mut self) -> Self {
+        if !matches!(self.sni, Sni::AllowOnly(_)) {
+            self.sni = Sni::DenyIfMissing;
         }
+        self
     }
+    /// Adds a name to the list of allowed server names. The comparison is case-sensitive.
+    ///
+    /// The clients that don't send a server name are rejected.
     pub fn allow_server_name(self, name: impl Into<String>) -> Self {
-        Firewall {
-            allow: self.allow,
-            deny: self.deny,
-            require_tls: self.require_tls,
-            tls_accept: self.tls_accept,
-            sni: match self.sni {
-                Sni::AcceptIfMissing => Sni::AllowOnly(vec![name.into()]),
-                Sni::DenyIfMissing => Sni::AllowOnly(vec![name.into()]),
-                Sni::AllowOnly(mut list) => {
-                    list.push(name.into());
-                    Sni::AllowOnly(list)
-                }
-            },
-        }
+        self.allow_server_names(std::iter::once(name))
     }
-    pub fn allow_server_names(self, names: impl Iterator<Item = impl Into<String>>) -> Self {
-        Firewall {
-            allow: self.allow,
-            deny: self.deny,
-            require_tls: self.require_tls,
-            tls_accept: self.tls_accept,
-            sni: match self.sni {
-                Sni::AcceptIfMissing => Sni::AllowOnly(names.map(|it| it.into()).collect()),
-                Sni::DenyIfMissing => Sni::AllowOnly(names.map(|it| it.into()).collect()),
-                Sni::AllowOnly(mut list) => {
-                    for it in names {
-                        list.push(it.into());
-                    }
-                    Sni::AllowOnly(list)
-                }
-            },
+    /// Adds names to the list of allowed server names. The comparison is case-sensitive.
+    ///
+    /// The clients that don't send a server name are rejected.
+    pub fn allow_server_names(mut self, names: impl Iterator<Item = impl Into<String>>) -> Self {
+        let names = names.map(|it| it.into());
+        match self.sni {
+            Sni::AllowOnly(ref mut list) => list.extend(names),
+            _ => self.sni = Sni::AllowOnly(names.collect()),
         }
+        self
     }
 
     pub fn with_exception<R: TlsAccept>(self, exception: R) -> Firewall<R> {
@@ -218,22 +199,13 @@ impl<T: TlsAccept> Firewall<T> {
 impl<T: TlsAccept, CH: ClientHello> Accept<CH> for Firewall<T> {
     fn accept(&self, ip: impl Borrow<IpAddr>, client_hello: Option<CH>) -> bool {
         if let Some(client_hello) = client_hello {
-            match self.sni {
-                Sni::AcceptIfMissing => {}
-                Sni::DenyIfMissing => {
-                    if client_hello.server_name().is_none() {
-                        return false;
-                    }
+            match (client_hello.server_name(), &self.sni) {
+                (None, Sni::AcceptIfMissing) => {}
+                (None, _) => return false,
+                (Some(name), Sni::AllowOnly(names)) if !names.iter().any(|it| it == name) => {
+                    return false;
                 }
-                Sni::AllowOnly(ref names) => {
-                    if let Some(name) = client_hello.server_name() {
-                        if !names.iter().any(|it| it.as_str() == name) {
-                            return false;
-                        }
-                    } else {
-                        return false;
-                    }
-                }
+                (Some(_), _) => {}
             }
             if let Some(ref tls_accept) = self.tls_accept {
                 match tls_accept.accept(client_hello) {
@@ -268,23 +240,17 @@ impl<T: TlsAccept, CH: ClientHello> Accept<CH> for Firewall<T> {
     }
 }
 
+/// An ipv4-mapped ipv6 address (`::ffff:1.2.3.4`) matches both the ipv4 ranges and the ipv6 ranges
+/// that contain it.
 fn matches<'a>(addr: &IpAddr, ranges: impl IntoIterator<Item = &'a IpCidr>) -> bool {
-    match addr {
-        IpAddr::V4(ipv4) => ranges.into_iter().any(|cidr| match cidr {
-            IpCidr::V4(cidr) => cidr.contains(ipv4),
-            _ => false,
-        }),
-        IpAddr::V6(ipv6) => {
-            if let Some(ipv4) = ipv6.to_ipv4_mapped() {
-                matches(&IpAddr::V4(ipv4), ranges)
-            } else {
-                ranges.into_iter().any(|cidr| match cidr {
-                    IpCidr::V6(cidr) => cidr.contains(ipv6),
-                    _ => false,
-                })
-            }
-        }
-    }
+    let (ipv4, ipv6) = match addr {
+        IpAddr::V4(ipv4) => (Some(*ipv4), None),
+        IpAddr::V6(ipv6) => (ipv6.to_ipv4_mapped(), Some(ipv6)),
+    };
+    ranges.into_iter().any(|cidr| match cidr {
+        IpCidr::V4(cidr) => ipv4.is_some_and(|it| cidr.contains(&it)),
+        IpCidr::V6(cidr) => ipv6.is_some_and(|it| cidr.contains(it)),
+    })
 }
 
 fn parse_ip(ip: impl AsRef<str>) -> Result<IpAddr> {
@@ -474,6 +440,49 @@ mod tests {
             &IpAddr::V4(ipv4!("173.245.48.100")),
             Some(TestClientHelloAcmeTls {})
         ));
+    }
+
+    #[test]
+    fn firewall_sni_order() {
+        let ip = IpAddr::V4(ipv4!("1.2.3.4"));
+        for firewall in [
+            Firewall::default()
+                .allow_server_name("example.com")
+                .require_sni(),
+            Firewall::default()
+                .require_sni()
+                .allow_server_name("example.com"),
+            Firewall::default()
+                .allow_server_name("example.com")
+                .allow_missing_sni(),
+            Firewall::default()
+                .allow_missing_sni()
+                .allow_server_name("example.com"),
+        ] {
+            // The name is required when there's a list
+            assert!(!firewall.accept(ip, Some(TestClientHelloNoSni {})));
+            // www.example.com is not in the list
+            assert!(!firewall.accept(ip, Some(TestClientHelloAcmeTls {})));
+            assert!(
+                firewall
+                    .allow_server_name("www.example.com")
+                    .accept(ip, Some(TestClientHelloAcmeTls {}))
+            );
+        }
+    }
+
+    #[test]
+    fn firewall_deny_ipv4_mapped() {
+        let ip = IpAddr::V6(ipv6!("::ffff:1.2.3.4"));
+        assert!(Firewall::default().accept(ip, NONE));
+        for range in ["1.2.3.4/32", "::ffff:1.2.3.4/128", "::/0"] {
+            let firewall = Firewall::default().try_deny_ip_range(range).unwrap();
+            assert!(!firewall.accept(ip, NONE));
+        }
+        // An ipv6 range has no effect on the actual ipv4 addresses.
+        let firewall = Firewall::default().try_deny_ip_range("::/0").unwrap();
+        assert!(firewall.accept(IpAddr::V4(ipv4!("1.2.3.4")), NONE));
+        assert!(!firewall.accept(IpAddr::V6(ipv6!("2400:cb00::")), NONE));
     }
 
     #[test]

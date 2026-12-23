@@ -1,12 +1,12 @@
 # Firewall &emsp; [![LICENSE](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![crates.io Version](https://img.shields.io/crates/v/firewall.svg)](https://crates.io/crates/firewall) [![Documentation](https://docs.rs/firewall/badge.svg)](https://docs.rs/firewall)
 
-The `Firewall` trait is meant to be used by servers to abstract the logic of blocking incoming requests.
+The `Accept` trait is meant to be used by servers to abstract the logic of blocking incoming requests.
 
 Its `accept` method is provided an ip address (v4 or v6) and if the connection is over TLS,
 access to the server name from the [SNI extension](https://en.wikipedia.org/wiki/Server_Name_Indication), and the client
 supported protocols from the [ALPN extension](https://en.wikipedia.org/wiki/Application-Layer_Protocol_Negotiation).
 
-The `ClientHello` trait is used to make the `Firewall` trait agnostic over the TLS implementation.
+The `ClientHello` trait is used to make the `Accept` trait agnostic over the TLS implementation.
 
 ---
 
@@ -16,7 +16,7 @@ For servers who only need/want those 2 traits, the default features should be di
 
 ```toml
 [dependencies.firewall]
-version = "0.1"
+version = "0.5"
 default-features = false
 ```
 
@@ -30,13 +30,14 @@ for [openssl](https://crates.io/crates/openssl).
 
 ---
 
-The `builder` feature provides an implementation of the `Firewall` trait.
+The `builder` feature provides `Firewall`, an implementation of the `Accept` trait.
 
 ```rust
 let firewall = Firewall::default()
     .require_sni()
     .allow_server_name("example.com")
-    .allow_ip_range("1.2.3.4/30");
+    .try_allow_ip_range("1.2.3.4/30")
+    .unwrap();
 ```
 
 You can have a list of allowed ip ranges, and a list of denied ip ranges (both ipv4 and ipv6).
@@ -69,6 +70,18 @@ let firewall = firewall
 
 ---
 
+The `cloudflare`, `fastly` and `github_webhook` features below fetch the ip ranges
+with [rustls](https://crates.io/crates/rustls), but they don't enable any of its crypto backends. Enable the one you
+want in your own dependencies, and install it before fetching. For instance:
+
+```rust
+rustls::crypto::aws_lc_rs::default_provider()
+    .install_default()
+    .unwrap();
+```
+
+---
+
 The `cloudflare` feature adds a method on `Firewall` to apply the official allow list for Cloudflare servers.
 
 ```rust
@@ -82,6 +95,19 @@ This is useful if your server is behind the Cloudflare CDN and you don't want to
 origin server directly.
 
 There's a public `fetch_cloudflare_ip_ranges()` function available if you want to make sure that the list is up to date.
+
+---
+
+The `fastly` feature adds a method on `Firewall` to apply the official allow list for Fastly servers.
+
+```rust
+let firewall = Firewall::default()
+    .try_allow_fastly_ips()
+    .await
+    .unwrap();
+```
+
+There's a public `fetch_fastly_ip_ranges()` function available if you want to make sure that the list is up to date.
 
 ---
 

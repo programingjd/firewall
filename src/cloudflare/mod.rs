@@ -1,16 +1,7 @@
 use crate::builder::Firewall;
 use crate::cloudflare::errors::Error;
-use crate::https::content_length;
+use crate::https::{fetch, parse_ip_ranges};
 use cidr::IpCidr;
-use rustls::pki_types::ServerName;
-use rustls::{ClientConfig, RootCertStore};
-use std::io::BufRead;
-use std::str::FromStr;
-use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufStream};
-use tokio::net::TcpStream;
-use tokio_rustls::TlsConnector;
-use webpki_roots::TLS_SERVER_ROOTS;
 
 pub mod errors;
 
@@ -23,90 +14,30 @@ impl Firewall {
     }
 }
 
+/// Fetches the current ip ranges of Cloudflare.
+///
+/// This fails if it takes more than 10 seconds, or if no rustls `CryptoProvider` has been installed
+/// with `install_default()`. The tokio runtime needs its io and time drivers.
 pub async fn fetch_cloudflare_ip_ranges() -> Result<Vec<IpCidr>> {
-    let root_store = RootCertStore::from_iter(TLS_SERVER_ROOTS.iter().cloned());
-    let config = ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
-    let connector = TlsConnector::from(Arc::new(config));
-    let tcp_stream = TcpStream::connect("www.cloudflare.com:443")
-        .await
-        .map_err(|_| Error::IpRangeFetchError)?;
-    let stream = connector
-        .connect(
-            ServerName::try_from("www.cloudflare.com").unwrap(),
-            tcp_stream,
-        )
-        .await
-        .map_err(|_| Error::IpRangeFetchError)?;
-    let mut stream = BufStream::new(stream);
-    stream
-        .write_all(
-            b"\
-        GET /ips-v4/ HTTP/1.1\r\n\
-        Host: www.cloudflare.com\r\n\
-        Accept-Encoding: identity\r\n\
-        Accept: text/plain\r\n\
-        Connection: keep-alive\r\n\
-        Cache-Control: no-cache\r\n\
-        User-Agent: firewall\r\n\
-        \r\n\
-    ",
-        )
-        .await
-        .map_err(|_| Error::IpRangeFetchError)?;
-    stream.flush().await.map_err(|_| Error::IpRangeFetchError)?;
-    let mut ips_v4 = vec![];
-    let length = content_length(&mut stream, &mut ips_v4)
-        .await
-        .ok_or(Error::IpRangeFetchError)?;
-    ips_v4.resize(length, 0u8);
-    stream
-        .read_exact(&mut ips_v4)
-        .await
-        .map_err(|_| Error::IpRangeFetchError)?;
-    stream
-        .write_all(
-            b"\
-        GET /ips-v6/ HTTP/1.1\r\n\
-        Host: www.cloudflare.com\r\n\
-        Accept-Encoding: identity\r\n\
-        Accept: text/plain\r\n\
-        Connection: close\r\n\
-        Cache-Control: no-cache\r\n\
-        User-Agent: firewall\r\n\
-        \r\n\
-    ",
-        )
-        .await
-        .map_err(|_| Error::IpRangeFetchError)?;
-    stream.flush().await.map_err(|_| Error::IpRangeFetchError)?;
-    let mut ips_v6 = vec![];
-    let length = content_length(&mut stream, &mut ips_v6)
-        .await
-        .ok_or(Error::IpRangeFetchError)?;
-    ips_v6.clear();
-    stream
-        .read_to_end(&mut ips_v6)
-        .await
-        .map_err(|_| Error::IpRangeFetchError)?;
-    assert_eq!(ips_v6.len(), length);
-    ips_v4
-        .lines()
-        .chain(ips_v6.lines())
-        .filter_map(|line| {
-            if let Ok(line) = line {
-                if line.is_empty() {
-                    None
-                } else {
-                    Some(line)
-                }
-            } else {
-                None
-            }
-        })
-        .map(|line| IpCidr::from_str(line.as_str()).map_err(|_| Error::IpRangeFetchError))
-        .collect()
+    let mut ranges = vec![];
+    for body in fetch(
+        "www.cloudflare.com",
+        &["/ips-v4/", "/ips-v6/"],
+        "text/plain",
+    )
+    .await
+    .map_err(Error::new_ip_range_fetch_error)?
+    {
+        ranges.extend(
+            parse_ip_ranges(
+                String::from_utf8_lossy(&body)
+                    .lines()
+                    .filter(|it| !it.is_empty()),
+            )
+            .map_err(Error::new_ip_range_fetch_error)?,
+        );
+    }
+    Ok(ranges)
 }
 
 #[cfg(test)]
@@ -114,9 +45,11 @@ mod tests {
     use super::*;
     use crate::{Accept, NoClientHello};
     use std::net::IpAddr;
+    use std::str::FromStr;
 
     #[test]
     fn cloudflare_firewall() {
+        crate::https::install_crypto_provider();
         let firewall = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

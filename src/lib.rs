@@ -16,7 +16,7 @@ pub mod fastly;
 #[cfg(feature = "github_webhook")]
 pub mod github;
 
-#[cfg(feature = "cloudflare")]
+#[cfg(any(feature = "cloudflare", feature = "fastly", feature = "github_webhook"))]
 mod https;
 
 use std::borrow::Borrow;
